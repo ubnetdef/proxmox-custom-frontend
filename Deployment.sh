@@ -14,8 +14,6 @@ if ! command -v node >/dev/null 2>&1; then
     echo "[*] Node.js not found. Installing..."
 
     apt-get update
-    apt-get full-upgrade -y
-    apt autoremove -y
 
     if ! apt-get install -y nodejs npm; then
         echo "[!] Failed to install Node.js."
@@ -74,6 +72,27 @@ case "$SERVICE" in
     PWT_IMG_DIR="$PVE_PWT_IMG_DIR"
     PWT_LIB_DIR="$PVE_PWT_LIB_DIR"
     FOLDER_PREFIX="pve"
+    PVE_PACKAGE_SPECS=(
+      "pve-manager=$PVE_VERSION"
+      "libproxmox-rs-perl=0.4.1"
+      "libpve-rs-perl=0.15.3"
+      "libpve-storage-perl=9.1.9"
+      "proxmox-mail-forward=1.0.3"
+      "pve-container=6.1.13"
+      "pve-ha-manager=5.2.5"
+      "libpve-network-perl=1.6.7"
+      "libpve-notify-perl=9.1.6"
+      "qemu-server=9.2.7"
+      "libpve-network-api-perl=1.6.7"
+      "libpve-cluster-perl=9.1.6"
+      "pve-firewall=6.0.5"
+      "libpve-access-control=9.1.1"
+      "libpve-cluster-api-perl=9.1.6"
+    )
+    PVE_PACKAGE_NAMES=()
+    for PACKAGE_SPEC in "${PVE_PACKAGE_SPECS[@]}"; do
+      PVE_PACKAGE_NAMES+=("${PACKAGE_SPEC%%=*}")
+    done
     ;;
   pds)
     SERVICE_LABEL="Proxmox Datacenter Server"
@@ -125,18 +144,59 @@ echo "[*] Package          : $PKG_NAME"
 echo "[*] Current version  : $CURRENT_VERSION"
 echo "[*] Required version : $REQUIRED_VERSION"
 
-if [ "$CURRENT_VERSION" != "$REQUIRED_VERSION" ]; then
-  echo "[*] Installing required version..."
-  apt update
-  apt install -y --allow-downgrades --allow-change-held-packages "${PKG_NAME}=${REQUIRED_VERSION}"
-  echo "[*] Version enforced successfully"
+if [ "$SERVICE" = "pve" ]; then
+  pve_package_set_matches_target() {
+    local package_spec package_name required_version current_version mismatch=0
+
+    for package_spec in "${PVE_PACKAGE_SPECS[@]}"; do
+      package_name="${package_spec%%=*}"
+      required_version="${package_spec#*=}"
+      current_version=$(dpkg-query -W -f='${Version}' "$package_name" 2>/dev/null || echo "none")
+      echo "[*] $package_name: current=$current_version required=$required_version"
+      if [ "$current_version" != "$required_version" ]; then
+        mismatch=1
+      fi
+    done
+
+    return "$mismatch"
+  }
+
+  if ! pve_package_set_matches_target; then
+    echo "[*] Enforcing the complete PVE package set in one apt transaction..."
+    if ! apt update; then
+      echo "[!] Failed to update apt package indexes."
+      exit 1
+    fi
+    if ! apt install -y --allow-downgrades --allow-change-held-packages "${PVE_PACKAGE_SPECS[@]}"; then
+      echo "[!] Failed to install the required PVE package set."
+      exit 1
+    fi
+    if ! pve_package_set_matches_target; then
+      echo "[!] PVE package versions do not match the required set after installation."
+      exit 1
+    fi
+    echo "[*] PVE package set enforced successfully"
+  else
+    echo "[*] Complete PVE package set already matches the required versions"
+  fi
+
+  echo "[*] Applying package holds..."
+  apt-mark hold "${PVE_PACKAGE_NAMES[@]}" proxmox-ve
 else
-  echo "[*] Correct version already installed"
+  if [ "$CURRENT_VERSION" != "$REQUIRED_VERSION" ]; then
+    echo "[*] Installing required version..."
+    apt update
+    apt install -y --allow-downgrades --allow-change-held-packages "${PKG_NAME}=${REQUIRED_VERSION}"
+    echo "[*] Version enforced successfully"
+  else
+    echo "[*] Correct version already installed"
+  fi
+
+  echo "[*] Applying package holds..."
+  apt-mark hold "$PKG_NAME"
+  apt-mark hold proxmox-ve
 fi
 
-echo "[*] Applying package holds..."
-apt-mark hold "$PKG_NAME"
-apt-mark hold proxmox-ve
 echo "========== Pre-Check Complete =========="
 sleep 2
 
